@@ -1,0 +1,133 @@
+---
+title: Install and connect
+description: Install the nwc-wallet plugin, connect a Nostr Wallet Connect wallet, and start paying for inference.
+---
+
+# Install and connect
+
+This page installs the `nwc-wallet` plugin, connects it to a Nostr Wallet
+Connect (NIP-47) wallet service, and wires it to the payer. The plugin is
+work in progress; the repository
+[`README.md`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/README.md)
+is the source of record for the commands below.
+
+## The shortest path
+
+```sh
+mesh-llm plugins install Mesh-LLM/nwc-wallet-plugin Mesh-LLM/ln-payments-plugin
+```
+
+Then write the connection URI to a file at mode 0600 and declare the plugin:
+
+```toml
+[[plugin]]
+name = "nwc-wallet"
+args = ["--uri-file", "/home/me/.mesh-llm/nwc-uri"]
+```
+
+Restart mesh-llm. The rest of this page explains each step.
+
+## Install
+
+A wallet does nothing on its own: paid inference comes from the
+[`pay-lightning`](https://github.com/Mesh-LLM/ln-payments-plugin) plugin,
+which reaches this wallet through the host, so install both together. The
+host must be mesh-llm `main` at `b63cea23c` or later, or the first release
+after v0.78.0.
+
+```sh
+mesh-llm plugins install Mesh-LLM/nwc-wallet-plugin Mesh-LLM/ln-payments-plugin
+```
+
+To install a local build instead, build an archive (see
+[Releasing](/releasing/)) and install it by name and version:
+
+```sh
+mesh-llm plugins install --name nwc-wallet --version 0.1.0 --archive dist/nwc-wallet-v0.1.0-<target>.tar.gz
+```
+
+## Create the NWC connection
+
+In your wallet service (Alby Hub, Coinos and LNbits are examples), create a
+Nostr Wallet Connect connection with:
+
+| Permission | Needed for |
+|---|---|
+| `pay_invoice` (or NWC-321 `pay`) | Paying invoices |
+| `make_invoice` | Invoices the wallet creates |
+| `lookup_invoice` | Payment lookups and settlement waits |
+| `get_balance` | Balance reporting |
+| `list_transactions` | `mesh-llm wallet get-transactions` |
+| NWC-321 `receive` | Amount-less invoices |
+| `get_info` | Recommended; see [Configuration](/configuration/) |
+
+Give the connection a spending budget in the wallet: it is a second bound on
+fees beyond what mesh-llm authorizes.
+
+The plugin reads these permissions from the wallet's info event when it opens;
+a connection that cannot do what paid inference needs is refused at open with
+the missing permissions named.
+
+## Store the URI
+
+The `nostr+walletconnect://` URI is the connection's spending credential. The
+plugin never accepts it inline, so write it to a file readable only by you:
+
+```sh
+mkdir -p ~/.mesh-llm
+install -m 0600 /dev/null ~/.mesh-llm/nwc-uri
+$EDITOR ~/.mesh-llm/nwc-uri   # paste the URI, save
+```
+
+Keep the file at mode 0600. If it is readable by other users the plugin still
+runs but logs a warning telling you to restrict it, and errors never include
+the file's contents.
+
+## Point mesh-llm at it
+
+Declare the plugin in `config.toml` with an absolute path to the URI file:
+
+```toml
+[[plugin]]
+name = "nwc-wallet"
+args = ["--uri-file", "/home/me/.mesh-llm/nwc-uri"]
+```
+
+Restart mesh-llm — argument changes take effect on restart.
+
+If another wallet plugin (for example `lexe-wallet`) is also running, name
+this one in `pay-lightning`'s binding:
+
+```toml
+[[plugin]]
+name = "pay-lightning"
+
+[[plugin.operation_bindings]]
+name = "wallet"
+provider = "nwc-wallet"
+```
+
+## Verify
+
+- Start mesh-llm and check the plugin opens without a permissions error; a
+  refused connection names exactly what to grant in the wallet.
+- Fund the wallet and check it from the host side:
+  `mesh-llm wallet fund-wallet` needs `--amount-sats` unless the connection
+  offers NWC-321 `receive`, and `mesh-llm wallet get-transactions` needs
+  `list_transactions`.
+- Paid inference then flows through `pay-lightning`; this wallet only pays
+  the invoices it produces.
+
+## Common problems
+
+- **`--uri-file` is missing or relative** — the path must be absolute; the
+  launcher also refuses to run outside mesh-llm.
+- **Permissions error at open** — grant the methods listed in the error in
+  the wallet, then restart mesh-llm.
+- **Wrong network** — point the plugin only at a mainnet wallet; the plugin
+  assumes an unreported network is mainnet and does not check invoice
+  networks itself.
+- **Amount-less funding refused** — the connection lacks NWC-321 `receive`;
+  pass `--amount-sats` or grant `receive`.
+
+Exact arguments, defaults and limits: [Configuration](/configuration/).
