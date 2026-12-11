@@ -1,0 +1,105 @@
+---
+title: Configuration
+description: Every nwc-wallet argument, default, wallet permission and failure mode.
+---
+
+# Configuration
+
+Everything the plugin does is configured from the `args` of its `[[plugin]]`
+stanza — there are no config files, environment variables or inline URIs:
+
+```toml
+[[plugin]]
+name = "nwc-wallet"
+args = ["--uri-file", "/home/me/.mesh-llm/nwc-uri"]
+```
+
+Restart mesh-llm after any change; arguments are read once at plugin open.
+
+## Arguments and defaults
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `--uri-file <PATH>` | required | Absolute path to the file holding the connection URI |
+| `--request-timeout-secs <SECS>` | 20 | How long to wait for a wallet response |
+| `--pay-timeout-secs <SECS>` | 120 | How long to wait for a payment response before treating it as uncertain |
+| `--poll-interval-ms <MS>` | 3000 | Time between payment lookups when no notification arrives |
+
+Constraints enforced by the parser:
+
+- `--uri-file` must be an **absolute path**; a relative path is rejected.
+- Every timeout and interval must be at least 1 (`--poll-interval-ms 0` is
+  rejected).
+- Unknown flags are rejected, including `--uri` — the URI is never accepted
+  inline because it is the wallet's spending credential.
+
+## The URI file
+
+The file must hold a valid `nostr+walletconnect://` URI (whitespace around it
+is trimmed). Keep it at mode 0600:
+
+- If it is readable by group or others, the plugin logs a warning asking you
+  to restrict it but still runs.
+- Errors never include the file's contents, and the URI is never logged.
+
+The URI's secret is what authorizes spending from your wallet, so treat the
+file like a private key.
+
+## Wallet permissions
+
+| Permission | Required? | Used for |
+|---|---|---|
+| `make_invoice` | required | Invoices the wallet creates |
+| `lookup_invoice` | required | Payment lookups and settlement waits |
+| `get_balance` | required | Balance reporting |
+| `pay_invoice` **or** NWC-321 `pay` | required (one of) | Paying invoices |
+| `list_transactions` | optional | `mesh-llm wallet get-transactions` |
+| NWC-321 `receive` | optional | Amount-less invoices from `mesh-llm wallet fund-wallet` |
+| `get_info` | recommended | Connection permissions, wallet network and node key |
+
+Grant them in the wallet and give the connection a spending budget. At open,
+the plugin checks the advertised methods and refuses the connection, naming
+the missing permissions, so the failure appears before the first payment
+rather than during it. A wallet that lists no methods at all is not refused;
+its first unsupported request reports the problem instead.
+
+### Without `get_info`
+
+If the connection may not call `get_info` (the wallet answers `RESTRICTED` or
+`NOT_IMPLEMENTED`), the plugin still opens: it reads the methods from the
+wallet's info event, assumes **mainnet**, and identifies the wallet by the
+connection's key. Other `get_info` failures — `UNAUTHORIZED`, timeouts — are
+real errors and fail the open.
+
+## Wallet identity and pinning
+
+The host pins the wallet identity so payments always come from the same
+wallet:
+
+- With `get_info` reporting a node key, that node key is the pinned identity,
+  so replacing the connection (rotating the URI) to the same wallet keeps the
+  pin.
+- Without it, the pinned identity is the connection's key, and a new
+  connection needs `mesh-llm wallet unpin` first.
+
+## Network
+
+Point the plugin only at a **mainnet** wallet. A network the wallet does not
+report is assumed to be mainnet, and the plugin does not check invoice
+networks itself — it relies on the wallet to refuse an invoice for another
+network.
+
+## What commonly goes wrong
+
+| Symptom | Cause and fix |
+|---|---|
+| Refused at open, missing permissions named | Grant the listed methods in the wallet, then restart mesh-llm |
+| `--uri-file` rejected | Use an absolute path; check the file holds a `nostr+walletconnect://` URI |
+| Warning about file permissions | `chmod 600` the URI file |
+| Payment reported not submitted with `FEE_LIMIT_EXCEEDED` | The route exceeded the host's fee headroom via NWC-321 `pay`; nothing was sent |
+| Payment reported uncertain | The request reached a relay but no answer arrived in `--pay-timeout-secs`; the host reconciles by payment hash |
+| Amount-less `fund-wallet` refused | Grant NWC-321 `receive` or pass `--amount-sats` |
+| Invoice rejected for outliving the requested expiry | NWC-321 `receive` takes no expiry; the plugin refuses invoices that would outlive the request |
+| Config change not applied | Restart mesh-llm; arguments are read at plugin open |
+
+The payment uncertainty model is explained in [How it works](/architecture/).

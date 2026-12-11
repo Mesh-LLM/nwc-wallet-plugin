@@ -1,0 +1,90 @@
+---
+title: NWC wallet plugin
+description: A work-in-progress mesh-llm wallet backed by any Nostr Wallet Connect (NIP-47) service.
+---
+
+# NWC wallet plugin
+
+The `nwc-wallet` plugin is a wallet for [mesh-llm](https://github.com/Mesh-LLM/mesh-llm)
+backed by any Nostr Wallet Connect ([NIP-47](https://github.com/nostr-protocol/nips/blob/master/47.md))
+wallet service — Alby Hub, Coinos and LNbits are examples. It serves the
+`wallet.v1` capability as an external plugin process and holds no seed: the
+bitcoin lives in the NWC service you connect, the plugin needs only the
+connection URI, and mesh-llm keeps the ledger, budgets and recovery.
+
+> This plugin is **work in progress**. Its build and test coverage is not a
+> claim of live settlement qualification against every NWC wallet; treat the
+> repository `README.md` as the source of record while the docs catch up.
+
+## Why use it
+
+- **Paid inference without a managed node.** The
+  [`pay-lightning`](https://github.com/Mesh-LLM/ln-payments-plugin) plugin
+  bills inference through this wallet, which pays the invoices over NWC. A
+  wallet alone does nothing — install the two together.
+- **Any NIP-47 wallet you already run.** No seed to back up locally and no
+  lightning node to operate; the URI is the only credential.
+- **mesh-llm keeps the policy.** Budgets, the ledger and identity pinning stay
+  with the host; the plugin is a transport to your wallet, with no host ledger
+  or budget policy of its own.
+- **Reusable library.** The `mesh-wallet-nwc` crate separates the NWC backend
+  from the thin plugin binary, so other hosts can reuse it.
+
+## The shortest working example
+
+Install the wallet together with the payer (mesh-llm `main` at `b63cea23c` or
+later, or the first release after v0.78.0):
+
+```sh
+mesh-llm plugins install Mesh-LLM/nwc-wallet-plugin Mesh-LLM/ln-payments-plugin
+```
+
+Create a connection in your NWC wallet with the `pay_invoice`, `make_invoice`,
+`lookup_invoice` and `get_balance` permissions and a spending budget. Write
+the `nostr+walletconnect://` URI to a file readable only by you, then point
+the plugin at it in mesh-llm's `config.toml`:
+
+```toml
+[[plugin]]
+name = "nwc-wallet"
+args = ["--uri-file", "/home/me/.mesh-llm/nwc-uri"]
+```
+
+Restart mesh-llm — a configuration change takes effect on restart. The
+[getting started](/getting-started/) guide walks through each step.
+
+## What it does internally
+
+The host launches the `nwc-wallet` executable, which opens one subscription
+to the relays in your URI and serves `wallet.v1` over the plugin protocol.
+Requests are NIP-47 messages encrypted to the wallet service; payments prefer
+[NWC-321](https://github.com/nostr-wallet-connect/nwc/blob/main/321.md) `pay`
+with a fee limit when the wallet offers it and fall back to core
+`pay_invoice`. Settlement waits wake on notifications and poll `lookup_invoice`
+as a backstop. [How it works](/architecture/) has the details.
+
+## What commonly goes wrong
+
+- The connection is missing permissions, so the plugin names them and refuses
+  to open rather than failing at the first payment.
+- The URI file is missing, relative, or malformed — the URI is never accepted
+  inline, only through `--uri-file` with an absolute path.
+- Core `pay_invoice` cannot cap routing fees, so a payment may cost more than
+  the host's fee headroom; the overrun counts against your budget after the
+  fact.
+- Amount-less invoices (`mesh-llm wallet fund-wallet` without
+  `--amount-sats`) need NWC-321 `receive`.
+- Only point the plugin at a **mainnet** wallet: it does not check invoice
+  networks itself and relies on the wallet to refuse cross-network invoices.
+
+See [configuration](/configuration/) for the full troubleshooting list.
+
+## Where the exact options live
+
+- [Configuration](/configuration/): every argument, default and permission.
+- [How it works](/architecture/): the transport, payment and uncertainty model.
+- [Releasing](/releasing/): the release workflow and manual builds.
+- Sources of record:
+  [`README.md`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/README.md),
+  [`src/lib.rs`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/src/lib.rs)
+  and [`plugin.toml`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/plugin.toml).

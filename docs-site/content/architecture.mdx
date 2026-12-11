@@ -1,0 +1,132 @@
+---
+title: How It Works
+description: The nwc-wallet process model, NIP-47 transport, payment flow and uncertainty rules.
+---
+
+# How it works
+
+The `nwc-wallet` executable is a thin launcher the host starts as a plugin
+process; the interesting code lives in the reusable `mesh-wallet-nwc` crate.
+This page describes what happens between a host launch and a settled
+payment. The repository sources —
+[`src/transport.rs`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/src/transport.rs),
+[`src/provider.rs`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/src/provider.rs)
+and [`src/wire.rs`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/src/wire.rs) —
+are the source of record.
+
+## Process model
+
+1. mesh-llm launches the `nwc-wallet` binary as a plugin process. Running it
+   directly fails: the launcher requires the host to supply the plugin name
+   and endpoint (`MESH_LLM_PLUGIN_NAME`).
+2. The plugin parses the stanza `args` (see
+   [Configuration](/configuration/)), reads the URI file, and opens a relay
+   transport.
+3. It sends `get_info`, checks the connection's advertised methods against
+   what paid inference needs, and reports its identity, network and features
+   to the host.
+4. It serves the `wallet.v1` capability on the host-supplied endpoint until
+   the host closes the connection.
+
+The plugin stores **nothing** in the host-supplied wallet directory — the
+wallet's state lives in the NWC service. Logging goes to stderr with a
+default filter of `warn,mesh_wallet_nwc=info`; set `RUST_LOG` to override.
+
+## The transport
+
+[`transport.rs`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/src/transport.rs)
+implements NIP-47 over Nostr relays:
+
+- **One subscription, opened first.** The plugin subscribes to the relays in
+  the URI before sending any request, and matches responses to requests by
+  the request event id, so a response cannot be missed between publishing a
+  request and listening for its answer.
+- **Cipher negotiation.** The wallet's info event lists the ciphers it
+  accepts (NIP-44 or NIP-04); wallets predating the `encryption` tag are
+  taken to speak NIP-04.
+- **AUTH relays work.** The plugin answers NIP-42 AUTH challenges with the
+  connection's key and logs a relay that closes the subscription.
+- **Expiring requests.** Requests carry an expiration tag (with a ten-minute
+  allowance for clock skew), so a late-delivered request is not executed
+  after the plugin stopped waiting.
+
+A request that was never handed to a relay is classified `not sent`; one
+handed to a relay with no answer in time is `no response` — the distinction
+matters for the uncertainty rules below.
+
+## Opening the wallet
+
+At open the plugin:
+
+1. Reads and parses the URI (errors never echo the file contents).
+2. Connects and sends `get_info`. On `RESTRICTED` or `NOT_IMPLEMENTED` it
+   falls back to the methods advertised in the wallet's info event, assumes
+   mainnet, and identifies the wallet by the connection's key.
+3. Checks the advertised methods: it refuses the connection, naming the
+   missing permissions, when they do not cover `make_invoice`,
+   `lookup_invoice`, `get_balance` and one of `pay_invoice` or NWC-321 `pay`.
+4. Reports `WalletFeatures` to the host: amount-less invoices are supported
+   only when the wallet offers NWC-321 `receive`.
+
+## Paying an invoice
+
+[`provider.rs`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/src/provider.rs)
+implements the host's `WalletProvider`:
+
+1. **Idempotency first.** Before sending, the plugin looks the invoice up by
+   payment hash. An already-paid invoice returns the existing record instead
+   of paying twice; paying the wallet's own invoice is refused.
+2. **Route selection.** With NWC-321 `pay`, every payment goes through it
+   with `max_fee` set to the host's fee headroom, so a conforming wallet
+   refuses a route above the cap (`FEE_LIMIT_EXCEEDED`, nothing sent).
+   Without it, the plugin uses core `pay_invoice`, which has no fee limit.
+3. **Verification.** A successful payment must return a preimage matching
+   the invoice; the wallet-reported fee is recorded as spend and counts
+   against the daily budget either way. If the fee exceeded the host's cap
+   the plugin logs a warning — the overrun is recorded after the fact, not
+   prevented, since NWC-321 lets a wallet ignore `max_fee`.
+
+### Not submitted vs uncertain
+
+The plugin preserves uncertainty after submission and never blindly retries
+a send:
+
+- **Not submitted** only when the request never reached a relay, or the
+  wallet refused it with a pre-routing error: `RATE_LIMITED`,
+  `NOT_IMPLEMENTED`, `INSUFFICIENT_BALANCE`, `QUOTA_EXCEEDED`, `RESTRICTED`,
+  `UNAUTHORIZED`, `UNSUPPORTED_ENCRYPTION`, `BAD_REQUEST`,
+  `FEE_LIMIT_EXCEEDED`, `UNSUPPORTED_PAYMENT_INSTRUCTION`,
+  `UNSUPPORTED_NETWORK`.
+- **Uncertain** for everything else — `PAYMENT_FAILED`, `INTERNAL`, `OTHER`,
+  timeouts, unknown codes — because some wallets report "already paid" as
+  `INTERNAL`. The host reconciles uncertain payments by payment hash.
+
+Error codes are decoded leniently: a code the plugin has never seen is still
+reported and classified rather than failing to decode.
+
+## Invoices and settlement
+
+- **Amounts.** `make_invoice` requires an amount. Amount-less invoices come
+  from NWC-321 `receive`; since `receive` takes no expiry, an invoice that
+  would outlive the requested expiry (plus a two-second tolerance for
+  one-second BOLT11 timestamps) is refused. Every created invoice carries
+  the description `mesh-llm`, and the plugin rejects an invoice made for a
+  different amount.
+- **Settlement waits** subscribe to notifications before the first lookup,
+  wake when a notification for the payment hash arrives, and otherwise poll
+  `lookup_invoice` every `--poll-interval-ms` as the backstop, because
+  relays may drop notifications. Transient lookup failures while waiting are
+  retried; the caller owns the deadline.
+- **Arrival.** Notifications only report settlement — NWC exposes no
+  claiming state — so a provider opens its output gate on settlement rather
+  than on the earlier claiming signal, and the plugin keeps the host's
+  default arrival wait.
+
+## Testing without wallets
+
+The test suite never contacts a real wallet service or moves money:
+transport tests run against an in-process relay, provider logic is tested
+against an in-memory transport, and an installed-process test installs the
+real executable through mesh's installer and checks the plugin handshake
+without opening a wallet. `just check` runs formatting, `cargo check` and
+Clippy with warnings denied; `just test` runs the suite.

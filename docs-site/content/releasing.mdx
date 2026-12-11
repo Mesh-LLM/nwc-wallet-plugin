@@ -1,0 +1,98 @@
+---
+title: Releasing
+description: How nwc-wallet archives are built, verified and published.
+---
+
+# Releasing
+
+Releases are native plugin archives built by the **Release wallet** workflow
+(`.github/workflows/release.yml`) on six GitHub-hosted runners. PRs build but
+cannot publish; only a workflow dispatch with `publish=true` can, and its
+final job holds release-write permission. Tests never provision wallets,
+contact live wallet services or move money, so passing checks are not a claim
+of live settlement qualification. [`RELEASING.md`](https://github.com/Mesh-LLM/nwc-wallet-plugin/blob/main/RELEASING.md)
+is the source of record.
+
+## Before you release
+
+Keep `Cargo.toml`, the `Cargo.lock` package version and `plugin.toml`
+synchronized — the version determines the `v<version>` tag — and update
+`RELEASE_NOTES.md`.
+
+## On-demand build without publication
+
+```sh
+gh workflow run release.yml --repo Mesh-LLM/nwc-wallet-plugin --ref <reviewed-ref> -f publish=false
+```
+
+## Publish the reviewed commit
+
+```sh
+gh workflow run release.yml --repo Mesh-LLM/nwc-wallet-plugin --ref <reviewed-ref> -f publish=true
+```
+
+Workflow dispatch becomes available in the GitHub UI once the workflow is on
+the default branch; it can then target a reviewed branch. Do not dispatch
+unreviewed code with `publish=true`.
+
+The publish job waits for all six builds, verifies all twelve files (six
+archives plus their SHA-256 sidecars), creates a draft release with assets,
+then makes it public. Existing releases are not overwritten. If upload or
+publication fails, inspect the private draft; delete that draft and its tag
+explicitly before retrying. Never delete or mutate a published release to
+rerun it — increment the version instead.
+
+## What is built
+
+| Runner | Target |
+|---|---|
+| `macos-15` | `aarch64-apple-darwin` |
+| `macos-15-intel` | `x86_64-apple-darwin` |
+| `ubuntu-22.04` | `x86_64-unknown-linux-gnu` |
+| `ubuntu-24.04-arm` | `aarch64-unknown-linux-gnu` |
+| `windows-2022` | `x86_64-pc-windows-msvc` |
+| `windows-11-arm` | `aarch64-pc-windows-msvc` |
+
+Each job runs the full Rust checks and test suite, builds natively, packages
+the installer archive, verifies its checksum, metadata and executable, and
+uploads the artifacts. Archives are named
+`nwc-wallet-v<version>-<target>.tar.gz` (`.zip` on Windows) and contain
+`nwc-wallet/plugin.toml` plus the native executable. Artifacts are **not**
+notarized or Authenticode-signed.
+
+## Manual native builds
+
+Install Rust 1.97.0 (with rustfmt/clippy), Python 3.11+, just 1.58.0, and the
+platform C/C++ toolchain: Xcode command-line tools on macOS, a C
+compiler/CMake on Linux, or Visual Studio C++ build tools/CMake on Windows.
+Use native machines for each target — the packager intentionally does not
+guess cross-build targets.
+
+```sh
+just check            # fmt + cargo check + clippy with warnings denied
+just test             # the complete suite, no live wallets
+just package          # release build + scripts/package.py
+just verify-package <target>
+just clean
+```
+
+`just package` packages the native host platform only; the release workflow
+covers all six. For a manual all-platform release, collect the archives and
+sidecars in `dist/`, then `python3 scripts/release.py` performs the same
+verification and publication (requires `gh` authentication).
+
+## Notes for consumers
+
+- Consumers need no Rust compiler: install the archives through mesh's
+  plugin installer (see [Getting started](/getting-started/)). Merely copying
+  an executable beside an app is not plugin registration.
+- Keep wallet data outside the plugin installation directory, and enable only
+  one wallet provider.
+- Installation and funding never imply spending authorization; mesh-llm keeps
+  policy, budgets and the ledger.
+
+## Provenance
+
+The plugin was extracted from `crates/mesh-wallet-nwc` on the `wallet-nwc`
+branch of Mesh-LLM/mesh-llm, where it was written as a built-in plugin, and
+converted to an external one. It is distributed under Apache-2.0.

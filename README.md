@@ -126,3 +126,8 @@ opening a wallet.
 Extracted from `crates/mesh-wallet-nwc` on the `wallet-nwc` branch of
 Mesh-LLM/mesh-llm, where it was written as a built-in plugin, and converted to
 an external one. Distributed under Apache-2.0.
+
+The same guidance is published as a browsable site in
+[docs-site](docs-site/), built with Nextra and Pagefind. From `docs-site/`,
+`npm run dev` serves it locally and `npm run build` produces the static
+output in `out/`.
