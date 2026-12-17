@@ -170,15 +170,13 @@ fn ensure_required_methods(info: &wire::Info) -> Result<()> {
     Ok(())
 }
 
-/// NIP-47 names networks the way [`WalletIdentity::network`] does. Most
-/// wallets report it; one that does not is taken to be on mainnet.
+/// NIP-47 network label normalized at parse time by [`wire::Info`]. A wallet
+/// that omits it (or sends a blank value) is taken to be on mainnet.
 fn network_of(info: &wire::Info) -> String {
     info.network
         .as_deref()
-        .map(str::trim)
-        .filter(|network| !network.is_empty())
-        .unwrap_or("mainnet")
-        .to_owned()
+        .and_then(wire::normalize_network)
+        .unwrap_or_else(|| "mainnet".to_owned())
 }
 
 /// The node key when the wallet reports one, so rotating the connection to
@@ -365,6 +363,13 @@ mod tests {
         );
         assert_eq!(node.wallet_id, "02abc");
         assert_eq!(node.network, "signet");
+
+        let bitcoin_mainnet = identity_of(
+            &info(serde_json::json!({"pubkey": "02def", "network": "bitcoin"})),
+            &uri,
+        );
+        assert_eq!(bitcoin_mainnet.wallet_id, "02def");
+        assert_eq!(bitcoin_mainnet.network, "mainnet");
     }
 
     #[test]
