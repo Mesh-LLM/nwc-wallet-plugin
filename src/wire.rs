@@ -104,10 +104,33 @@ impl std::fmt::Display for WalletServiceError {
 pub struct Info {
     #[serde(default)]
     pub pubkey: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_network")]
     pub network: Option<String>,
     #[serde(default)]
     pub methods: Vec<String>,
+}
+
+fn deserialize_network<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw.and_then(|network| normalize_network(&network)))
+}
+
+/// Normalize a NIP-47 `get_info` network label to the `wallet.v1` form
+/// (`"mainnet"`, `"testnet"`, `"signet"`, `"regtest"`), returning `None` for
+/// blank values so callers can apply a default.
+pub fn normalize_network(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    Some(match lower.as_str() {
+        "bitcoin" | "main" => "mainnet".to_owned(),
+        _ => lower,
+    })
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -452,6 +475,33 @@ mod tests {
             Err(ResponseError::Wallet(error)) => assert_eq!(error.code, "SOMETHING_NEW"),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn get_info_normalizes_network_labels_at_parse_time() {
+        let parsed = |value: Value| serde_json::from_value::<Info>(value).unwrap().network;
+        assert_eq!(
+            parsed(json!({"network": "bitcoin"})).as_deref(),
+            Some("mainnet")
+        );
+        assert_eq!(
+            parsed(json!({"network": " Bitcoin "})).as_deref(),
+            Some("mainnet")
+        );
+        assert_eq!(
+            parsed(json!({"network": "main"})).as_deref(),
+            Some("mainnet")
+        );
+        assert_eq!(
+            parsed(json!({"network": "Mainnet"})).as_deref(),
+            Some("mainnet")
+        );
+        assert_eq!(
+            parsed(json!({"network": " Signet "})).as_deref(),
+            Some("signet")
+        );
+        assert_eq!(parsed(json!({"network": "   "})), None);
+        assert_eq!(parsed(json!({})), None);
     }
 
     #[test]
